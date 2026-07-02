@@ -29,7 +29,11 @@ def ensure(event, matcher, cmd):
     lst = hooks.setdefault(event, [])
     for e in lst:
         if any(h.get("command") == cmd for h in e.get("hooks", [])):
-            print(f"exists:  {event} -> {cmd}")
+            if matcher is not None and e.get("matcher") != matcher:
+                e["matcher"] = matcher  # upgrade path (e.g. door-gate gained Bash)
+                print(f"matcher: {event} -> {cmd} updated to {matcher}")
+            else:
+                print(f"exists:  {event} -> {cmd}")
             return
     entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}
     if matcher is not None:
@@ -37,7 +41,7 @@ def ensure(event, matcher, cmd):
     lst.append(entry)
     print(f"added:   {event} -> {cmd}")
 
-ensure("PreToolUse", "Edit|Write|MultiEdit", "python3 ~/.claude/hooks/door-gate.py")
+ensure("PreToolUse", "Edit|Write|MultiEdit|Bash", "python3 ~/.claude/hooks/door-gate.py")
 ensure("PreToolUse", "Edit|Write|MultiEdit|Bash", "python3 ~/.claude/hooks/protect-gate.py")
 ensure("UserPromptSubmit", None, "python3 ~/.claude/hooks/door-recorder.py")
 

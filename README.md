@@ -3,9 +3,11 @@
 Hard guardrails for Claude Code, enforced by the harness — not by trusting the
 model to remember instructions.
 
-**The mechanic in one line: Claude cannot edit files until you type `!go`,
-cannot touch dangerous things even after `!go`, and one `!force` from you
-overrides exactly one blocked action.**
+**The mechanic in one line: Claude cannot edit files until you type `!go` —
+via the edit tools OR write-shaped Bash (`>`, `tee`, `sed -i`, `cp`,
+`python -c` one-liners; `/tmp` stays free) — cannot touch dangerous things
+even after `!go`, and one `!force` from you overrides exactly one blocked
+action.**
 
 ## Why hooks instead of CLAUDE.md
 
@@ -30,7 +32,7 @@ hook). The model can never open the door or arm a force itself.
 
 ```
 hooks/door-recorder.py   UserPromptSubmit  reads !go/!stop/!force, writes state files
-hooks/door-gate.py       PreToolUse        denies Edit/Write while door closed
+hooks/door-gate.py       PreToolUse        denies Edit/Write AND write-shaped Bash while door closed (/tmp exempt)
 hooks/protect-gate.py    PreToolUse        denies high-blast-radius actions even with door open
 ```
 
@@ -50,8 +52,11 @@ session, present = open. New sessions always start locked.
 
 Patterns are anchored to command position, so *mentioning* a dangerous string
 (`grep "rm -rf"`, a commit message) does not false-trigger — only executing it
-does. All gates fail **open but loud**: a crashing hook warns instead of
-locking you out.
+does. Executed laundering is caught: `` `git push` ``/`$(git push)` contents
+and `eval "git push"`/`bash -c "..."` payloads are scanned as their own
+commands, and git global flags (`git -C dir push`, `git --no-pager push`)
+don't slip the anchor. All gates fail **open but loud**: a crashing hook warns
+instead of locking you out.
 
 ## Install
 
@@ -62,7 +67,7 @@ locking you out.
 ```json
 "hooks": {
   "PreToolUse": [
-    { "matcher": "Edit|Write|MultiEdit",
+    { "matcher": "Edit|Write|MultiEdit|Bash",
       "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/door-gate.py", "timeout": 10 }] },
     { "matcher": "Edit|Write|MultiEdit|Bash",
       "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/protect-gate.py", "timeout": 10 }] }
@@ -88,10 +93,12 @@ locking you out.
 
 ## Honest limitations
 
-- door-gate covers the Edit/Write/MultiEdit tools; Bash file writes
-  (`sed -i`, `tee`, `>`) are only gated when they hit protect-gate patterns.
-  Closing that fully needs a Bash write-classifier with real false-positive
-  tradeoffs — this repo stays simple on purpose.
+- door-gate's Bash write detection is a seatbelt, not a vault: it catches the
+  common write verbs (`>`/`>>`, `tee`, `sed -i`, `cp/mv/rsync/install`,
+  `truncate`, `dd of=`, `python/perl/ruby/node -c/-e` write one-liners) aimed
+  outside `/tmp`, and conservatively denies unresolvable targets (`$VAR`).
+  Known misses: `sort -o`, `curl -o`, `find -exec sed -i`, `touch`/`mkdir`.
+  A determined adversary beats it; a careless model doesn't.
 - protect-gate is a regex, not a shell parser. It's tested against the obvious
   evasions (see `test.sh`), but a determined adversary beats a regex; the
   threat model here is a well-meaning-but-overeager model, not malware.

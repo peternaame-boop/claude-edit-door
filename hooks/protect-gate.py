@@ -73,9 +73,13 @@ SELF_TAMPER = re.compile(
     re.IGNORECASE,
 )
 
+# git global flags that may sit between `git` and the verb (anchor evasion:
+# `git -C dir push`, `git --no-pager push` would otherwise slip past)
+_GITOPT = r"(?:(?:-C|-c)\s+\S+\s+|--\S+\s+)*"
+
 # externally-visible: pushes, GitHub writes, package publishing
 PUBLIC_BASH = re.compile(
-    _CMD + r"git\s+push\b"
+    _CMD + r"git\s+" + _GITOPT + r"push\b"
     r"|" + _CMD + r"gh\s+(?:issue|pr)\s+(?:comment|close|create|edit|reopen|merge|review|ready|lock)\b"
     r"|" + _CMD + r"gh\s+release\s+(?:create|upload|edit|delete)\b"
     r"|" + _CMD + r"gh\s+repo\s+(?:create|delete|edit|rename|archive|fork)\b"
@@ -92,6 +96,16 @@ GH_API_MUTATING = re.compile(
     r"|(?:^|\s)(?:-f|-F|--field|--raw-field|--input)\b",
     re.IGNORECASE,
 )
+
+# Command substitution and eval EXECUTE their payload, evading the
+# command-position anchor. $(...)/`...` contents are scanned as their own
+# commands (single-quoted spans don't substitute, so those drop first); when
+# eval / sh -c sits at a command position, every quoted span is scanned as its
+# own command too.
+_SQUOTE = re.compile(r"'[^']*'")
+SUBST = re.compile(r"\$\(([^)]*)\)|`([^`]*)`")
+_QSPAN = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+EVAL_POS = re.compile(_CMD + r"(?:eval\b|(?:ba|z|fi)?sh\s+-\w*c\b)", re.IGNORECASE)
 
 
 def deny(reason):
@@ -118,11 +132,21 @@ def main():
         elif tool == "Bash":
             cmd = ti.get("command", "")
             snippet = cmd if len(cmd) <= 120 else cmd[:117] + "..."
-            if cmd and (DESTRUCTIVE_BASH.search(cmd) or SELF_TAMPER.search(cmd)):
+            texts = [cmd] if cmd else []
+            if cmd:
+                live = _SQUOTE.sub("", cmd)  # single quotes don't substitute
+                texts += [m.group(1) or m.group(2) or ""
+                          for m in SUBST.finditer(live)]
+                if EVAL_POS.search(cmd):  # eval/sh -c run their quoted payload
+                    texts += [m.group(1) or m.group(2) or ""
+                              for m in _QSPAN.finditer(cmd)]
+            if any(DESTRUCTIVE_BASH.search(t) or SELF_TAMPER.search(t)
+                   for t in texts):
                 hit = f"destructive/guard-tamper command: {snippet}"
-            elif cmd and not any(s in cmd for s in PUBLIC_EXEMPT) and (
-                    PUBLIC_BASH.search(cmd)
-                    or (GH_API.search(cmd) and GH_API_MUTATING.search(cmd))):
+            elif not any(s in cmd for s in PUBLIC_EXEMPT) and any(
+                    PUBLIC_BASH.search(t)
+                    or (GH_API.search(t) and GH_API_MUTATING.search(t))
+                    for t in texts):
                 hit = f"public/externally-visible action: {snippet}"
 
         if not hit:
